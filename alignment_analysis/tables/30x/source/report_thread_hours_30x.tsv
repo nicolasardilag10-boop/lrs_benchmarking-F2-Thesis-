@@ -1,9 +1,9 @@
 technology	aligner	threads	runtime_hours	thread_hours
 ONT	minimap2	64	2.47 $\pm$ 0.09	158.2 $\pm$ 5.5
 	pbmm2	64	1.61 $\pm$ 0.13	103.1 $\pm$ 8.0
-	VACmap	16	13.74 $\pm$ 0.29	219.9 $\pm$ 4.6
-	VG Giraffe	16	4.24 $\pm$ 0.71	67.8 $\pm$ 11.4
+	VACmap	64	5.01 $\pm$ 1.06	320.7 $\pm$ 67.9
+	VG Giraffe	64	1.86 $\pm$ 0.21	118.7 $\pm$ 13.6
 PacBio HiFi	minimap2	64	1.55 $\pm$ 0.38	99.5 $\pm$ 24.2
 	pbmm2	64	1.45 $\pm$ 0.08	92.8 $\pm$ 4.9
-	VACmap	16	9.21 $\pm$ 0.29	147.4 $\pm$ 4.7
-	VG Giraffe	16	3.59 $\pm$ 0.22	57.5 $\pm$ 3.5
+	VACmap	64	2.76 $\pm$ 0.09	176.6 $\pm$ 5.5
+	VG Giraffe	64	0.84 $\pm$ 0.01	53.8 $\pm$ 0.8

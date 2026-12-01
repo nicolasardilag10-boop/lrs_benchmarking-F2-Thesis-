@@ -59,15 +59,25 @@ its single combined assembly.fasta (6.08-6.14 Gb, QUAST duplication ratio
 2.04-2.09 vs haploid GRCh38; no per-haplotype FASTAs were produced). Phasing
 status is not stated: it cannot be read from the evaluated FASTA alone.
 
-Panel D  computational cost (allocated thread-hours)
-  alignment : `wallclock_runtime_hours` x `threads` (final table). Measured
-              CPU time exists only for minimap2/pbmm2, so CPU-hours are not
-              used for anyone.
-  assembly  : `wall_clock_hours` x `threads` from
-              assembly_analysis/tables/assembler_performance_30x.tsv (written
-              by parse_assembler_time_v.py). If that table is absent or
-              incomplete, Panel D is NOT drawn and a warning is emitted.
-  Supplementary RAM panel only if peak RAM is complete for every tool.
+Panel D  wall-clock runtime (h), all 64 threads
+  alignment : `wallclock_runtime_hours` (final table) for minimap2/pbmm2
+              (production runs); VACmap and VG Giraffe from their 64-thread
+              ram_time runs (utils.ram_time.apply_to_alignment, the same
+              values as report Figure 3).
+  assembly  : `wall_clock_hours` from the 64-thread ram_time runs
+              (utils.ram_time.load_ram_time).
+
+Panel E  peak RAM (GB)
+  alignment : `peak_ram_gb` (final table) for minimap2/pbmm2; for VACmap and
+              VG Giraffe `peak_ram_reported_gb` of their ram_time runs
+              (VG Giraffe: GNU time peak RSS; VACmap: highest sampled
+              container memory, see utils/ram_time.py).
+  assembly  : `peak_ram_reported_gb` from the same ram_time runs, which for
+              Flye, GoldRush and Verkko is `container_peak_mem_gb` (highest
+              sampled whole-container memory, 30 s sampling): their GNU time
+              `peak_rss_gb` exceeds the docker -m limit (240g / 64000m /
+              72000m) and is not a real measurement. Nothing is corrected or
+              estimated.
 """
 
 from __future__ import annotations
@@ -116,17 +126,20 @@ from utils.plot_style import (  # noqa: E402
     rotated_xticks,
     subtle_grid,
 )
+from utils import ram_time as ram_time_runs  # noqa: E402
+
+RAM_TIME_DIR = ram_time_runs.RAM_TIME_DIR
 
 ALN_TABLES = PROJECT / "alignment_analysis" / "tables" / "30x"
 ALN_FINAL_TSV = ALN_TABLES / "final" / "alignment_benchmark_30x.tsv"
 ALN_INDEL_TSV = ALN_TABLES / "derived" / "alignment_benchmark_30x_indel_recovery.tsv"
 ALN_YIELD_TSV = ALN_TABLES / "derived" / "plot_data" / "input_normalized_cigar_yield_percent.tsv"
 ASM_TSV = PROJECT / "assembly_analysis" / "tables" / "30x" / "final" / "assembly_benchmark_30x.tsv"
-ASM_PERF_TSV = PROJECT / "assembly_analysis" / "tables" / "assembler_performance_30x.tsv"
 
 OUT_DIR = PROJECT / "figures" / "30x" / "cross_strategy"
 PANEL_DIR = OUT_DIR / "panels"
 STEM = "cross_strategy_comparison_30x"
+COST_STEM = "cross_strategy_cost_30x"
 TIDY_TSV = OUT_DIR / f"{STEM}_panel_data.tsv"
 WARNINGS_TXT = OUT_DIR / f"{STEM}_warnings.txt"
 
@@ -237,6 +250,8 @@ def load_alignment() -> pd.DataFrame:
          "input_normalized_cigar_yield_percent"},
     ))
 
+    final = ram_time_runs.apply_to_alignment(final)
+
     keys = ["sample", "read_technology", "aligner"]
     data = final[keys + ["mismatches", "bases_mapped_cigar", "error_rate", "threads",
                          "wallclock_runtime_hours", "cpu_time_seconds", "peak_ram_gb"]]
@@ -307,37 +322,27 @@ def load_assembly() -> pd.DataFrame:
     return data
 
 
-def load_assembly_performance() -> pd.DataFrame | None:
-    """Return per-sample assembler thread-hours/RAM, or None if not complete."""
-    if not ASM_PERF_TSV.is_file():
-        warn(
-            "Panel D NOT generated: assembler computational-resource table is absent "
-            f"({ASM_PERF_TSV.relative_to(PROJECT)}). Run the *.benchmark.smk assembler "
-            "workflows (parse_assembler_time_v.py) to produce it. No assembler runtime "
-            "is estimated or substituted."
-        )
-        return None
-    perf = read_tsv(ASM_PERF_TSV, {"assembler", "sample", "technology", "threads",
-                                   "wall_clock_hours", "peak_rss_gb"})
-    keys = ["assembler", "sample", "technology"]
-    if perf.duplicated(keys).any():
-        raise ValueError("Duplicate rows in assembler performance table")
+def load_ram_time() -> pd.DataFrame:
+    """64-thread ram_time runs of VACmap, VG Giraffe and the three assemblers."""
+    data = ram_time_runs.load_ram_time()
+    data["technology"] = data["technology"].map(TECH_LABEL)
+    return data
+
+
+def assembly_performance(ram_time: pd.DataFrame) -> pd.DataFrame:
+    """Per-sample assembler runtime and peak RAM; unmeasured configurations stay NaN."""
+    keys = ["method", "technology", "sample"]
+    perf = ram_time.rename(columns={"tool": "method"})
+    perf = perf[perf["method"].isin(ASM_NAMES.values())].set_index(keys)
     expected = pd.MultiIndex.from_tuples(
-        [(asm, sample, tech) for asm, tech in ASM_CONFIGS for sample in SAMPLE_ORDER], names=keys
+        [(ASM_NAMES[asm], TECH_LABEL[tech], sample)
+         for asm, tech in ASM_CONFIGS for sample in SAMPLE_ORDER], names=keys
     )
-    perf = perf.set_index(keys).reindex(expected).reset_index()
-    missing = perf[perf[["threads", "wall_clock_hours"]].isna().any(axis=1)]
-    if len(missing):
-        warn(
-            "Panel D NOT generated: assembler performance table is incomplete for "
-            + ", ".join(missing[keys].astype(str).agg(".".join, axis=1))
-        )
-        return None
-    perf["thread_hours"] = perf["wall_clock_hours"] * perf["threads"]
+    perf = perf.reindex(expected)[["threads", "wall_clock_hours", "peak_ram_reported_gb"]].reset_index()
     perf["strategy"] = STRATEGY_ASM
-    perf["method"] = perf["assembler"].map(ASM_NAMES)
-    perf["technology"] = perf["technology"].map(TECH_LABEL)
     perf["configuration"] = perf["method"] + " (" + perf["technology"] + ")"
+    perf["representation"] = perf["method"].map(
+        {"Flye": "collapsed", "GoldRush": "collapsed", "Verkko": "haplotype_resolved"})
     return perf
 
 
@@ -370,7 +375,7 @@ def tidy(frame: pd.DataFrame, panel: str, subpanel: str, value_column: str, metr
 
 
 def build_panel_data(aln: pd.DataFrame, asm: pd.DataFrame,
-                     perf: pd.DataFrame | None) -> pd.DataFrame:
+                     perf: pd.DataFrame) -> pd.DataFrame:
     aln = aln.copy()
     aln["substitutions_per_100kbp"] = (
         (aln["mismatches"] - aln["inserted_bases"] - aln["deleted_bases"])
@@ -379,7 +384,6 @@ def build_panel_data(aln: pd.DataFrame, asm: pd.DataFrame,
     aln["indel_events_per_100kbp"] = (
         (aln["insertion_events"] + aln["deletion_events"]) / aln["bases_mapped_cigar"] * 1e5
     )
-    aln["thread_hours"] = aln["wallclock_runtime_hours"] * aln["threads"]
 
     asm_source = ASM_TSV
     parts = [
@@ -406,25 +410,25 @@ def build_panel_data(aln: pd.DataFrame, asm: pd.DataFrame,
         tidy(asm, "C", "C2", "genome_fraction_pct", "Genome fraction", "%",
              "GRCh38 bases covered by aligned contigs", "GRCh38 reference length",
              asm_source, "genome_fraction_pct"),
+        tidy(aln, "D", "D1", "wallclock_runtime_hours", "Wall-clock runtime", "h",
+             "wall-clock hours (64 threads)", "per sample", ALN_FINAL_TSV,
+             "wallclock_runtime_hours; VACmap, VG Giraffe: wall_clock_hours (ram_time run)"),
+        tidy(perf, "D", "D2", "wall_clock_hours", "Wall-clock runtime", "h",
+             "wall-clock hours (64-thread ram_time run)", "per sample", RAM_TIME_DIR,
+             "wall_clock_hours"),
+        tidy(aln, "E", "E1", "peak_ram_gb", "Peak RAM", "GB",
+             "peak resident set size (VACmap: highest sampled container memory)", "per sample",
+             ALN_FINAL_TSV, "peak_ram_gb; VACmap, VG Giraffe: peak_ram_reported_gb (ram_time run)"),
+        tidy(perf, "E", "E2", "peak_ram_reported_gb", "Peak RAM", "GB",
+             "highest sampled container memory (GNU time peak RSS exceeds docker -m)",
+             "per sample", RAM_TIME_DIR, "peak_ram_reported_gb (= container_peak_mem_gb)"),
     ]
-    if perf is not None:
-        parts += [
-            tidy(aln, "D", "D1", "thread_hours", "Allocated thread-hours", "thread-h",
-                 "wall-clock hours x allocated threads", "per sample", ALN_FINAL_TSV,
-                 "wallclock_runtime_hours; threads"),
-            tidy(perf.assign(representation=perf["assembler"].map(
-                     {"flye": "collapsed", "goldrush": "collapsed",
-                      "verkko": "haplotype_resolved"})),
-                 "D", "D2", "thread_hours", "Allocated thread-hours", "thread-h",
-                 "wall-clock hours x allocated threads", "per sample", ASM_PERF_TSV,
-                 "wall_clock_hours; threads"),
-        ]
     panel_data = pd.concat(parts, ignore_index=True)
 
     missing = panel_data[panel_data["value"].isna()]
-    for _, row in missing.iterrows():
-        warn(f"Panel {row['subpanel']}: no value for {row['configuration']} {row['sample']} "
-             "(left blank, marked n/a)")
+    for (subpanel, config), rows in missing.groupby(["subpanel", "configuration"], sort=False):
+        warn(f"Panel {subpanel}: not measured for {config} "
+             f"({', '.join(rows['sample'])}); drawn as n.m., nothing substituted")
     return panel_data
 
 
@@ -450,6 +454,10 @@ def draw_strip(axis: plt.Axes, data: pd.DataFrame, configs: list[str],
                              edgecolor=VERKKO_HATCH_EDGE, hatch="////", linewidth=0, zorder=0)
         values = subset["value"].to_numpy(dtype=float)
         finite = values[np.isfinite(values)]
+        if len(finite) == 0:
+            axis.text(x, 0.02, "n.m.", transform=axis.get_xaxis_transform(), fontsize=6,
+                      color="#999999", ha="center", va="bottom", zorder=3)
+            continue
         if len(finite) >= 2:
             mean, sd = finite.mean(), finite.std(ddof=1)
             axis.errorbar(x, mean, yerr=sd, fmt="none", ecolor=SUMMARY_COLOR,
@@ -537,11 +545,19 @@ PANEL_SPECS = {
         percent=True,
     ),
     "D": dict(
-        title="Computational cost",
-        left_ylabel="Allocated thread-hours",
-        left_title="Alignment (wall-clock h x threads)",
-        right_ylabel="Allocated thread-hours",
-        right_title="Assembly (wall-clock h x threads)",
+        title="Wall-clock runtime",
+        left_ylabel="Wall-clock\nruntime (h)",
+        left_title="Reads: 64 threads",
+        right_ylabel="Wall-clock\nruntime (h)",
+        right_title="Contigs: 64 threads",
+        percent=False,
+    ),
+    "E": dict(
+        title="Peak RAM",
+        left_ylabel="Peak RAM (GB)",
+        left_title="Reads: peak resident set size\nVACmap: highest sampled container memory",
+        right_ylabel="Peak RAM (GB)",
+        right_title="Contigs: highest sampled container memory\n64 threads, 30-s sampling",
         percent=False,
     ),
 }
@@ -568,7 +584,7 @@ def set_y_axis(axis: plt.Axes, data: pd.DataFrame, percent: bool) -> None:
 
 
 def draw_panel_pair(left: plt.Axes, right: plt.Axes, panel_data: pd.DataFrame, key: str,
-                    letter: bool = True) -> None:
+                    letter: str | None = None) -> None:
     spec = PANEL_SPECS[key]
     left_data = panel_data[(panel_data["panel"] == key) & (panel_data["strategy"] == STRATEGY_ALN)]
     right_data = panel_data[(panel_data["panel"] == key) & (panel_data["strategy"] == STRATEGY_ASM)]
@@ -585,7 +601,7 @@ def draw_panel_pair(left: plt.Axes, right: plt.Axes, panel_data: pd.DataFrame, k
         # Fixed offsets in points above the axes (clear of the two-line
         # subtitles) and left of the y-label, whatever the row height.
         figure = left.get_figure()
-        for dx, text, size in [(-46, key.lower(), ROW_TITLE_SIZE + 1),
+        for dx, text, size in [(-46, letter, ROW_TITLE_SIZE + 1),
                                (-34, spec["title"], ROW_TITLE_SIZE)]:
             shift = transforms.ScaledTranslation(dx / 72, 27 / 72, figure.dpi_scale_trans)
             left.text(0, 1, text, transform=left.transAxes + shift, fontsize=size,
@@ -603,7 +619,7 @@ def legend_handles() -> list:
                 for t in ["ONT", "HiFi", "ONT+HiFi"]]
     handles += [
         Line2D([], [], color=SUMMARY_COLOR, linewidth=1.0, marker="|", markersize=6,
-               markeredgewidth=0.8, label="Mean \u00b1 SD (n = 3 samples)"),
+               markeredgewidth=0.8, label="Mean \u00b1 SD (n = 3)"),
         Patch(facecolor=VERKKO_FACE, edgecolor="#BDBDBD", hatch="////", linewidth=0.4,
               label=VERKKO_LEGEND),
     ]
@@ -616,12 +632,13 @@ def legend_handles() -> list:
     return ordered
 
 
-def add_strategy_headers(figure: plt.Figure, left: plt.Axes, right: plt.Axes) -> None:
+def add_strategy_headers(figure: plt.Figure, left: plt.Axes, right: plt.Axes,
+                         header_y: float) -> None:
     for axis, label in [(left, "Read aligners"), (right, "Genome assemblers")]:
         box = axis.get_position()
-        figure.text((box.x0 + box.x1) / 2, HEADER_Y + 0.004, label, ha="center", va="bottom",
-                    fontsize=HEADER_SIZE, fontweight="bold")
-        figure.add_artist(Line2D([box.x0, box.x1], [HEADER_Y, HEADER_Y],
+        figure.text((box.x0 + box.x1) / 2, header_y + 0.026 / figure.get_figheight(), label,
+                    ha="center", va="bottom", fontsize=HEADER_SIZE, fontweight="bold")
+        figure.add_artist(Line2D([box.x0, box.x1], [header_y, header_y],
                                  transform=figure.transFigure, color="black", linewidth=0.8))
 
 
@@ -633,26 +650,32 @@ def save(figure: plt.Figure, stem: Path) -> list[Path]:
     return paths
 
 
-HEADER_Y = 0.962
+# Fixed margins in inches, so any number of rows keeps the same spacing.
+ROW_HEIGHT_IN = 1.94
+TOP_MARGIN_IN = 0.883
+BOTTOM_MARGIN_IN = 1.112
+HEADER_FROM_TOP_IN = 0.249
 
 
-def plot_main(panel_data: pd.DataFrame, panels: list[str]) -> list[Path]:
+def plot_main(panel_data: pd.DataFrame, panels: list[str], stem: str) -> list[Path]:
     n_rows = len(panels)
-    figure = plt.figure(figsize=(FIGURE_WIDTH_IN, 1.94 * n_rows + 0.72))
+    height = ROW_HEIGHT_IN * n_rows + 0.72
+    figure = plt.figure(figsize=(FIGURE_WIDTH_IN, height))
     grid = figure.add_gridspec(n_rows, 2, width_ratios=[8, 5], wspace=0.30, hspace=1.70,
-                               left=0.112, right=0.995, top=0.865, bottom=0.17)
+                               left=0.112, right=0.995, top=1 - TOP_MARGIN_IN / height,
+                               bottom=BOTTOM_MARGIN_IN / height)
     first_pair = None
     for row, key in enumerate(panels):
         left = figure.add_subplot(grid[row, 0])
         right = figure.add_subplot(grid[row, 1])
-        draw_panel_pair(left, right, panel_data, key)
+        draw_panel_pair(left, right, panel_data, key, letter="abcde"[row])
         first_pair = first_pair or (left, right)
-    add_strategy_headers(figure, *first_pair)
+    add_strategy_headers(figure, *first_pair, header_y=1 - HEADER_FROM_TOP_IN / height)
     # No in-figure title: the title belongs in the manuscript caption.
     figure.legend(handles=legend_handles(), loc="lower center", bbox_to_anchor=(0.5, 0.0),
                   ncols=4, frameon=False, fontsize=LEGEND_SIZE, handletextpad=0.4,
                   columnspacing=1.4)
-    paths = save(figure, OUT_DIR / STEM)
+    paths = save(figure, OUT_DIR / stem)
     plt.close(figure)
     return paths
 
@@ -665,7 +688,7 @@ def plot_single_panels(panel_data: pd.DataFrame, panels: list[str]) -> list[Path
                                    left=0.09, right=0.99, top=0.78, bottom=0.36)
         left = figure.add_subplot(grid[0, 0])
         right = figure.add_subplot(grid[0, 1])
-        draw_panel_pair(left, right, panel_data, key, letter=False)
+        draw_panel_pair(left, right, panel_data, key)
         figure.suptitle(f"{key.lower()}  {PANEL_SPECS[key]['title']}", fontsize=8.5,
                         fontweight="bold", x=0.02, ha="left", y=0.99)
         for axis, label in [(left, STRATEGY_ALN), (right, STRATEGY_ASM)]:
@@ -675,42 +698,6 @@ def plot_single_panels(panel_data: pd.DataFrame, panels: list[str]) -> list[Path
                       bbox_to_anchor=(0.5, 0.0), ncols=4, frameon=False, fontsize=6)
         paths += save(figure, PANEL_DIR / f"{STEM}_panel_{key}")
         plt.close(figure)
-    return paths
-
-
-def plot_ram(aln: pd.DataFrame, perf: pd.DataFrame | None) -> list[Path]:
-    """Supplementary RAM panel, only if peak RAM is complete for every tool."""
-    aln_missing = aln[aln["peak_ram_gb"].isna()]
-    if len(aln_missing):
-        tools = sorted(aln_missing["configuration"].unique())
-        warn("Supplementary RAM panel NOT generated: aligner peak_ram_gb missing for "
-             + ", ".join(tools) + ". No RAM value is substituted (e.g. the "
-             "command_ram_limit_gb allocation is a limit, not a measurement).")
-        return []
-    if perf is None or perf["peak_rss_gb"].isna().any():
-        warn("Supplementary RAM panel NOT generated: assembler peak RAM unavailable.")
-        return []
-    data = pd.concat([
-        aln.assign(value=aln["peak_ram_gb"])[["strategy", "configuration", "sample",
-                                              "technology", "value"]],
-        perf.assign(value=perf["peak_rss_gb"])[["strategy", "configuration", "sample",
-                                                "technology", "value"]],
-    ])
-    figure = plt.figure(figsize=(FIGURE_WIDTH_IN, 3.0))
-    grid = figure.add_gridspec(1, 2, width_ratios=[8, 5], wspace=0.28,
-                               left=0.09, right=0.99, top=0.85, bottom=0.36)
-    left, right = figure.add_subplot(grid[0, 0]), figure.add_subplot(grid[0, 1])
-    draw_strip(left, data[data["strategy"] == STRATEGY_ALN], aln_configs())
-    draw_strip(right, data[data["strategy"] == STRATEGY_ASM], asm_configs(),
-               shade_configs=(VERKKO_CONFIG,))
-    top = np.nanmax(data["value"]) * 1.12
-    for axis in (left, right):
-        axis.set_ylim(0, top)
-    left.set_ylabel("Peak RAM (GB)")
-    figure.legend(handles=legend_handles(), loc="lower center", bbox_to_anchor=(0.5, 0.0),
-                  ncols=4, frameon=False, fontsize=6)
-    paths = save(figure, PANEL_DIR / f"{STEM}_supplementary_peak_ram")
-    plt.close(figure)
     return paths
 
 
@@ -745,13 +732,14 @@ def record_definition_warnings(aln: pd.DataFrame) -> None:
         "(row title: 'Alignment yield and assembly completeness'). They are not combined into "
         "one score and not compared statistically."
     )
-    cpu_missing = sorted(aln.loc[aln["cpu_time_seconds"].isna(), "configuration"].unique())
-    if cpu_missing:
-        warn(
-            "Panel D: measured CPU time is missing for " + ", ".join(cpu_missing)
-            + "; all tools are therefore reported as allocated thread-hours "
-            "(wall-clock hours x allocated threads), not CPU-hours."
-        )
+    warn(
+        "Panels D-E: every tool ran with 64 threads. minimap2/pbmm2 runtime and peak RAM "
+        "are the production runs; VACmap, VG Giraffe and the assemblers come from the "
+        "64-thread ram_time runs. VACmap and assembler peak RAM is the highest sampled "
+        "container memory (VACmap: multi-process, GNU time keeps the largest process only; "
+        "Flye, GoldRush, Verkko: GNU time peak RSS exceeds their docker -m limits). "
+        "Independent y-axes; no statistical comparison."
+    )
     warn(
         "Verkko (--hifi/--nano only, no trio or Hi-C) was evaluated as its single combined "
         "assembly.fasta (6.08-6.14 Gb, duplication ratio 2.04-2.09); no per-haplotype FASTA "
@@ -768,7 +756,7 @@ def record_definition_warnings(aln: pd.DataFrame) -> None:
     warn(
         "Optional cross-strategy heatmap / PCA NOT generated: none of the candidate shared "
         "metrics is harmonized across all 39 configuration-sample rows (mismatch/indel "
-        "definitions differ, assembler cost and SV metrics are absent, peak RAM incomplete). "
+        "definitions differ, SV metrics are absent, runtime and peak RAM incomplete). "
         "No z-scoring or imputation was performed."
     )
     warn(
@@ -786,18 +774,18 @@ def main() -> int:
     apply_style()
     aln = load_alignment()
     asm = load_assembly()
-    perf = load_assembly_performance()
+    perf = assembly_performance(load_ram_time())
     record_definition_warnings(aln)
 
     panel_data = build_panel_data(aln, asm, perf)
-    panels = ["A", "B", "C"] + (["D"] if perf is not None else [])
+    panels = ["A", "B", "C", "D", "E"]
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     panel_data.to_csv(TIDY_TSV, sep="\t", index=False, float_format="%.6g")
 
-    outputs = plot_main(panel_data, panels)
+    outputs = plot_main(panel_data, panels[:3], STEM)
+    outputs += plot_main(panel_data, panels[3:], COST_STEM)
     outputs += plot_single_panels(panel_data, panels)
-    outputs += plot_ram(aln, perf)
 
     WARNINGS_TXT.write_text(
         "".join(f"{i}. {message}\n" for i, message in enumerate(WARNINGS, 1)),

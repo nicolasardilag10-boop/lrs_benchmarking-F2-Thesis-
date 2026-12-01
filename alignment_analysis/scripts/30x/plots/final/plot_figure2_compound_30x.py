@@ -3,18 +3,20 @@
 
 Horizontal bars with one shared aligner axis per sequencing technology:
 rows are technologies (ONT, PacBio HiFi), columns are metrics, so each
-aligner reads straight across all four bar panels. The CIGAR-composition
-column is widest so its aligned / mismatch / unaligned segments stay
-legible, and the CIGAR-aligned yield vs mismatch error scatter sits
-underneath it as panel e, closing the figure on the relationship the bar
-panels build up to.
+aligner reads straight across the bar panels. The upper block holds the
+mapping metrics (a-d); the CIGAR-composition column is widest so its
+aligned / mismatch / unaligned segments stay legible. The lower block
+holds the indel-event and MAPQ 0 panels (e-g), so the alignment
+characteristics sit under the mapping metrics they qualify.
 
 Panels:
-    a  alignment error rate (%)
+    a  GRCh38-relative mismatch rate (%)
     b  mapped / unmapped reads (%), truncated 88-100% baseline
     c  mapped / unmapped bases (%), truncated 88-100% baseline
     d  CIGAR composition: aligned non-mismatch / mismatch / unaligned (%)
-    e  input-normalized CIGAR-aligned yield vs mismatch error
+    e  CIGAR insertion events per 100 kb of CIGAR-aligned bases
+    f  CIGAR deletion events per 100 kb (same x range as e)
+    g  mapped reads with MAPQ 0 (%)
 
 Data loading and validation are reused from the standalone scripts, so
 the plotted values are identical to those figures. Panel letters are drawn
@@ -46,11 +48,11 @@ from matplotlib.patches import Patch
 
 import plot_alignment_error_rate_30x as error_rate
 import plot_cigar_composition_30x as cigar_composition
-import plot_cigar_yield_vs_error_30x as cigar_scatter
+import plot_indels_30x as indels
 import plot_mapped_unmapped_bases_30x as mapped_bases
 import plot_mapped_unmapped_reads_30x as mapped_reads
+import plot_mq0_reads_30x as mq0
 from utils.plot_style import (
-    ALIGNER_MARKERS,
     ALIGNER_ORDER,
     PANEL_LABEL_SIZE,
     PANEL_LABEL_SIZE_PT,
@@ -61,13 +63,10 @@ from utils.plot_style import (
     SAMPLE_ORDER,
     TECHNOLOGY_ORDER,
     TECHNOLOGY_TITLES,
-    aligner_marker_handles,
     apply_style,
     clean_spines,
     panel_legend,
-    sample_marker_handles,
     save_figure,
-    subtle_grid,
 )
 
 FIGURE_DIR = PROJECT / "alignment_analysis" / "figures" / "30x" / "final"
@@ -78,7 +77,7 @@ OUTPUT_PDF = OUTPUT_PNG.with_suffix(".pdf")
 FIGURE2_LEGEND_SIZE = 7.0
 
 FIGURE_WIDTH_IN = 6.3
-FIGURE_HEIGHT_IN = 6.7
+FIGURE_HEIGHT_IN = 7.6
 
 # HG002 on top within each aligner group (the y axis is inverted).
 SAMPLE_OFFSETS = {"HG002": -0.27, "HG003": 0.0, "HG004": 0.27}
@@ -89,12 +88,18 @@ SECONDARY_LIGHTEN = 0.72
 
 # column key -> (panel letter, x label, x limits, x ticks)
 COLUMNS = {
-    "error": ("a", "Alignment error rate (%)", None, [0, 1, 2, 3]),
+    "error": ("a", "GRCh38-relative\nmismatch rate (%)", None, [0, 1, 2, 3]),
     "reads": ("b", "Mapped reads (%)", (88, 100), [88, 92, 96, 100]),
     "bases": ("c", "Mapped bases (%)", (88, 100), [88, 92, 96, 100]),
     "cigar": ("d", "CIGAR-aligned bases (%)", (88, 100), [88, 92, 96, 100]),
+    "insertions": ("e", "Insertions per 100 kb", None, [0, 100, 200, 300]),
+    "deletions": ("f", "Deletions per 100 kb", None, [0, 100, 200, 300]),
+    "mq0": ("g", "MAPQ 0 reads (%)", None, [0, 1, 2]),
 }
-COLUMN_WIDTHS = [1.0, 1.0, 1.0, 1.9]
+MAPPING_COLUMNS = ["error", "reads", "bases", "cigar"]
+MAPPING_WIDTHS = [1.0, 1.0, 1.0, 1.9]
+EVENT_COLUMNS = ["insertions", "deletions", "mq0"]
+EVENT_WIDTHS = [1.0, 1.0, 1.0]
 
 
 def lighten_color(color, amount: float) -> tuple[float, float, float]:
@@ -122,15 +127,15 @@ def label_fits(figure: plt.Figure, axis: plt.Axes, span: float, text: str, fonts
 
 
 # ------------------------------------------------------------
-# a-d: horizontal bar panels
+# a-g: horizontal bar panels
 # ------------------------------------------------------------
 
 
-def draw_error(axis: plt.Axes, subset: pd.DataFrame, x_max: float) -> None:
+def draw_simple(axis: plt.Axes, subset: pd.DataFrame, column: str, x_max: float) -> None:
     y_positions = np.arange(len(ALIGNER_ORDER))
     for sample in SAMPLE_ORDER:
         axis.barh(
-            y_positions + SAMPLE_OFFSETS[sample], per_sample(subset, sample, error_rate.METRIC),
+            y_positions + SAMPLE_OFFSETS[sample], per_sample(subset, sample, column),
             height=BAR_HEIGHT, color=SAMPLE_COLORS[sample], edgecolor="white", linewidth=0.3, zorder=3,
         )
     axis.set_xlim(0, x_max)
@@ -214,17 +219,12 @@ def style_bar_axis(axis: plt.Axes, column: str, show_aligners: bool, show_xlabel
     axis.set_facecolor("white")
 
 
-def draw_bar_block(figure: plt.Figure, grid) -> list[list[plt.Axes]]:
-    error_data = error_rate.load_plot_data()
-    reads_data = mapped_reads.load_data()
-    bases_data = mapped_bases.load_data()
-    cigar_data = cigar_composition.load_data()
-    error_max = float(error_data[error_rate.METRIC].max()) * 1.08
-
+def create_axes_block(figure: plt.Figure, grid, columns: list[str]) -> list[list[plt.Axes]]:
+    # axes_grid[row][column]: rows are technologies, columns are metrics.
     axes_grid = []
-    for row_index, technology in enumerate(TECHNOLOGY_ORDER):
+    for row_index, _technology in enumerate(TECHNOLOGY_ORDER):
         row_axes = []
-        for column_index, column in enumerate(COLUMNS):
+        for column_index, _column in enumerate(columns):
             share_x = axes_grid[0][column_index] if row_index else None
             share_y = row_axes[0] if column_index else None
             axis = figure.add_subplot(grid[row_index, column_index], sharex=share_x, sharey=share_y)
@@ -232,13 +232,36 @@ def draw_bar_block(figure: plt.Figure, grid) -> list[list[plt.Axes]]:
         axes_grid.append(row_axes)
 
         is_bottom = row_index == len(TECHNOLOGY_ORDER) - 1
-        for column_index, column in enumerate(COLUMNS):
+        for column_index, column in enumerate(columns):
             style_bar_axis(row_axes[column_index], column, show_aligners=column_index == 0, show_xlabel=is_bottom)
             # sharex hides nothing by itself; keep tick labels on both rows
             # because the truncated baselines need to be readable in each.
             row_axes[column_index].tick_params(axis="x", labelbottom=True)
+    return axes_grid
 
-        draw_error(row_axes[0], error_data[error_data["read_technology"] == technology], error_max)
+
+def label_technologies(figure: plt.Figure, axes_grid: list[list[plt.Axes]]) -> None:
+    # Technology label on the left, outside the aligner names.
+    for row_axes, technology in zip(axes_grid, TECHNOLOGY_ORDER):
+        first = row_axes[0].get_position()
+        figure.text(
+            0.012, first.y0 + first.height / 2, TECHNOLOGY_TITLES[technology],
+            rotation=90, ha="center", va="center", fontsize=PANEL_TITLE_SIZE + 0.5, fontweight="bold",
+        )
+
+
+def draw_mapping_block(figure: plt.Figure, grid) -> list[list[plt.Axes]]:
+    error_data = error_rate.load_plot_data()
+    reads_data = mapped_reads.load_data()
+    bases_data = mapped_bases.load_data()
+    cigar_data = cigar_composition.load_data()
+    error_max = float(error_data[error_rate.METRIC].max()) * 1.08
+
+    axes_grid = create_axes_block(figure, grid, MAPPING_COLUMNS)
+    for row_axes, technology in zip(axes_grid, TECHNOLOGY_ORDER):
+        draw_simple(
+            row_axes[0], error_data[error_data["read_technology"] == technology], error_rate.METRIC, error_max,
+        )
         draw_mapped_unmapped(
             row_axes[1], reads_data[reads_data["read_technology"] == technology],
             "mapped_reads_percent", "unmapped_reads_percent",
@@ -248,51 +271,26 @@ def draw_bar_block(figure: plt.Figure, grid) -> list[list[plt.Axes]]:
             "mapped_bases_percent", "unmapped_bases_percent",
         )
         draw_cigar(figure, row_axes[3], cigar_data[cigar_data["read_technology"] == technology])
-
-        # Technology label on the left, outside the aligner names.
-        first = row_axes[0].get_position()
-        figure.text(
-            0.012, first.y0 + first.height / 2, TECHNOLOGY_TITLES[technology],
-            rotation=90, ha="center", va="center", fontsize=PANEL_TITLE_SIZE + 0.5, fontweight="bold",
-        )
-
     return axes_grid
 
 
-# ------------------------------------------------------------
-# e: CIGAR-aligned yield vs mismatch error
-# ------------------------------------------------------------
+def draw_event_block(figure: plt.Figure, grid) -> list[list[plt.Axes]]:
+    indel_data = indels.load_data()
+    mq0_data = mq0.load_data()
+    # One x range for e and f so insertion and deletion rates compare directly.
+    indel_columns = ["insertion_events_per_100kb", "deletion_events_per_100kb"]
+    indel_max = float(indel_data[indel_columns].max().max()) * 1.08
+    mq0_max = float(mq0_data["reads_mq0_percent"].max()) * 1.08
 
-
-def draw_scatter(figure: plt.Figure, grid) -> list[plt.Axes]:
-    plot_data = cigar_scatter.load_data()
-    axes = [figure.add_subplot(grid[0, 0])]
-    axes.append(figure.add_subplot(grid[0, 1], sharey=axes[0]))
-
-    for axis, technology in zip(axes, TECHNOLOGY_ORDER):
-        technology_data = plot_data[plot_data["read_technology"] == technology]
-        for _, row in technology_data.iterrows():
-            axis.scatter(
-                row["input_normalized_cigar_yield_percent"], row["error_percent"],
-                marker=ALIGNER_MARKERS[str(row["aligner"])], color=SAMPLE_COLORS[str(row["sample"])],
-                edgecolor="black", linewidth=0.4, s=16, zorder=3,
-            )
-
-        axis.text(
-            0.03, 0.96,
-            f"$n$ = {len(technology_data)}",
-            transform=axis.transAxes, ha="left", va="top", fontsize=PANEL_TICK_SIZE,
+    axes_grid = create_axes_block(figure, grid, EVENT_COLUMNS)
+    for row_axes, technology in zip(axes_grid, TECHNOLOGY_ORDER):
+        indel_subset = indel_data[indel_data["read_technology"] == technology]
+        draw_simple(row_axes[0], indel_subset, "insertion_events_per_100kb", indel_max)
+        draw_simple(row_axes[1], indel_subset, "deletion_events_per_100kb", indel_max)
+        draw_simple(
+            row_axes[2], mq0_data[mq0_data["read_technology"] == technology], "reads_mq0_percent", mq0_max,
         )
-        axis.set_title(TECHNOLOGY_TITLES[technology], pad=2, fontsize=PANEL_TITLE_SIZE)
-        axis.set_xlabel("Input-normalized CIGAR-aligned yield (%)", fontsize=PANEL_LABEL_SIZE_PT, labelpad=2)
-        axis.tick_params(axis="both", labelsize=PANEL_TICK_SIZE, length=2, pad=1.5)
-        subtle_grid(axis, "both")
-        clean_spines(axis)
-        axis.set_facecolor("white")
-
-    axes[1].tick_params(axis="y", labelleft=False)
-    axes[0].set_ylabel("Mismatch error (%)", fontsize=PANEL_LABEL_SIZE_PT, labelpad=2)
-    return axes
+    return axes_grid
 
 
 # ------------------------------------------------------------
@@ -307,31 +305,37 @@ def panel_letter_at(figure: plt.Figure, axis: plt.Axes, letter: str, x: float, d
     )
 
 
+def letter_block(figure: plt.Figure, top_axes: list[plt.Axes], columns: list[str]) -> None:
+    for column_index, (axis, column) in enumerate(zip(top_axes, columns)):
+        x = 0.02 if column_index == 0 else axis.get_position().x0 - 0.012
+        panel_letter_at(figure, axis, COLUMNS[column][0], x, dy=0.008)
+
+
 def main() -> int:
     apply_style()
     figure = plt.figure(figsize=(FIGURE_WIDTH_IN, FIGURE_HEIGHT_IN))
     figure.patch.set_facecolor("white")
 
     outer = GridSpec(
-        2, 1, figure=figure, height_ratios=[2.3, 0.95], hspace=0.30,
-        left=0.125, right=0.945, top=0.905, bottom=0.055,
+        2, 1, figure=figure, height_ratios=[2.3, 1.85], hspace=0.19,
+        left=0.125, right=0.945, top=0.925, bottom=0.05,
     )
-    bar_grid = GridSpecFromSubplotSpec(
-        2, 4, subplot_spec=outer[0], width_ratios=COLUMN_WIDTHS, hspace=0.20, wspace=0.14,
+    mapping_grid = GridSpecFromSubplotSpec(
+        2, len(MAPPING_COLUMNS), subplot_spec=outer[0], width_ratios=MAPPING_WIDTHS, hspace=0.20, wspace=0.14,
     )
-    scatter_grid = GridSpecFromSubplotSpec(1, 2, subplot_spec=outer[1], wspace=0.06)
+    event_grid = GridSpecFromSubplotSpec(
+        2, len(EVENT_COLUMNS), subplot_spec=outer[1], width_ratios=EVENT_WIDTHS, hspace=0.20, wspace=0.14,
+    )
 
-    bar_axes = draw_bar_block(figure, bar_grid)
-    scatter_axes = draw_scatter(figure, scatter_grid)
+    mapping_axes = draw_mapping_block(figure, mapping_grid)
+    event_axes = draw_event_block(figure, event_grid)
 
-    for column_index, (letter, *_rest) in enumerate(COLUMNS.values()):
-        axis = bar_axes[0][column_index]
-        x = 0.02 if column_index == 0 else axis.get_position().x0 - 0.012
-        panel_letter_at(figure, axis, letter, x)
-    panel_letter_at(figure, scatter_axes[0], "e", 0.02, dy=0.03)
+    letter_block(figure, mapping_axes[0], MAPPING_COLUMNS)
+    letter_block(figure, event_axes[0], EVENT_COLUMNS)
+    label_technologies(figure, mapping_axes)
+    label_technologies(figure, event_axes)
 
-    # Legends: sample colour + segment shade for a-d, sample colour +
-    # aligner shape for e.
+    # Legends: sample colour for all panels + segment shade for b-d.
     grey = "#555555"
     shade_handles = [
         Patch(facecolor=grey, edgecolor="none", label="Mapped (b, c) / aligned, non-mismatch (d)"),
@@ -342,14 +346,8 @@ def main() -> int:
     sample_handles = [
         Patch(facecolor=SAMPLE_COLORS[sample], edgecolor="none", label=sample) for sample in SAMPLE_ORDER
     ]
-    panel_legend(figure, sample_handles, y=0.968, fontsize=FIGURE2_LEGEND_SIZE)
-    panel_legend(figure, shade_handles, y=0.945, fontsize=FIGURE2_LEGEND_SIZE)
-
-    scatter_top = scatter_axes[0].get_position().y1
-    marker_handles = sample_marker_handles() + aligner_marker_handles()
-    for handle in marker_handles:
-        handle.set_markersize(4)
-    panel_legend(figure, marker_handles, y=scatter_top + 0.022, fontsize=FIGURE2_LEGEND_SIZE)
+    panel_legend(figure, sample_handles, y=0.975, fontsize=FIGURE2_LEGEND_SIZE)
+    panel_legend(figure, shade_handles, y=0.955, fontsize=FIGURE2_LEGEND_SIZE)
 
     save_figure(figure, OUTPUT_PNG, OUTPUT_PDF)
     print(f"PNG: {OUTPUT_PNG}")

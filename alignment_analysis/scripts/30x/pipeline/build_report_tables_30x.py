@@ -7,6 +7,9 @@ Inputs (both 24 rows = 3 samples x 2 technologies x 4 aligners):
       build_alignment_summary_30x_table.py
   tables/30x/final/alignment_benchmark_30x.tsv
       canonical benchmark; supplies reads_mq0, threads, wall-clock runtime and peak RAM
+  run_metrics/ram_time/aligners_ram_time/*/*.ram_time.tsv
+      64-thread ram_time runs; replace the VACmap and VG Giraffe threads, runtime and
+      peak RAM (utils.ram_time.apply_to_alignment)
 
 Outputs, written next to the Christian table in tables/30x/source/:
   report_per_run_values_30x.tsv                            unrounded per-run values behind every table
@@ -34,6 +37,7 @@ Usage: python3 alignment_analysis/scripts/30x/pipeline/build_report_tables_30x.p
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 import pandas as pd
 from scipy import stats
@@ -46,6 +50,9 @@ TABLE_DIR = PROJECT / "alignment_analysis" / "tables" / "30x"
 CHRISTIAN_TSV = TABLE_DIR / "source" / "alignment_summary_30x_Samtools_Christian.tsv"
 BENCHMARK_TSV = TABLE_DIR / "final" / "alignment_benchmark_30x.tsv"
 OUTPUT_DIR = CHRISTIAN_TSV.parent
+
+sys.path.insert(0, str(PROJECT / "alignment_analysis" / "scripts"))
+from utils.ram_time import apply_to_alignment  # noqa: E402
 
 GENOME_SIZE = 3.1e9
 SAMPLE_ORDER = ["HG002", "HG003", "HG004"]
@@ -70,6 +77,7 @@ def load_runs() -> pd.DataFrame:
     christian = pd.read_csv(CHRISTIAN_TSV, sep="\t")
     benchmark = pd.read_csv(BENCHMARK_TSV, sep="\t")
     benchmark["aligner"] = benchmark["aligner"].replace({"VACMap": "VACmap"})
+    benchmark = apply_to_alignment(benchmark)
     runs = christian[KEYS + [
         "raw_total_sequences", "reads_mapped", "reads_unmapped", "total_length",
         "bases_mapped", "bases_mapped_cigar", "error_percent",

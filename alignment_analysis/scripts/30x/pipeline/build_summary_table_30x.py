@@ -8,13 +8,17 @@ HG003 and HG004. Metric definitions match the final 30x figures:
   (the total that aligners retaining unmapped reads agree on) as the
   denominator, so VACmap's dropped unmapped reads count as unmapped.
 - MQ0 reads = reads_mq0 / reads_mapped (as plot_mq0_reads_30x.py).
-- Runtime = wall-clock hours; peak RAM = measured peak RSS (blank where
-  not measured).
+- Runtime = wall-clock hours; peak RAM = measured peak RAM. minimap2 and
+  pbmm2 come from the 64-thread production runs; VACmap and VG Giraffe from
+  their 64-thread ram_time runs (utils.ram_time), marked in the table.
+- The technology is shown only on the first row of each block.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+
+import sys
 
 import pandas as pd
 
@@ -25,6 +29,13 @@ PROJECT = next(
 TABLE_DIR = PROJECT / "alignment_analysis" / "tables" / "30x"
 INPUT_TSV = TABLE_DIR / "final" / "alignment_benchmark_30x.tsv"
 OUTPUT_TSV = TABLE_DIR / "derived" / "alignment_summary_table_30x.tsv"
+
+sys.path.insert(0, str(PROJECT / "alignment_analysis" / "scripts"))
+from utils.ram_time import apply_to_alignment  # noqa: E402
+
+# Runtime and peak RAM from the separate 64-thread ram_time runs rather than
+# the production runs whose alignments the other columns describe.
+RAM_TIME_MARK = "$^{a}$"
 
 ALIGNER_ORDER = ["minimap2", "pbmm2", "VACmap", "VG Giraffe"]
 TECHNOLOGY_ORDER = ["ONT", "PacBio"]
@@ -75,6 +86,8 @@ def main() -> int:
     for column in numeric:
         data[column] = pd.to_numeric(data[column], errors="coerce")
 
+    data = apply_to_alignment(data)
+
     raw_reads = verified_raw_input(data, "raw_total_sequences")
     raw_bases = verified_raw_input(data, "total_length")
 
@@ -86,18 +99,21 @@ def main() -> int:
 
     rows = []
     for technology in TECHNOLOGY_ORDER:
-        for aligner in ALIGNER_ORDER:
+        for index, aligner in enumerate(ALIGNER_ORDER):
             group = data.loc[(data["read_technology"] == technology) & (data["aligner"] == aligner)]
             if len(group) != 3:
                 raise ValueError(f"Expected 3 samples for {technology}/{aligner}, found {len(group)}.")
             threads = group["threads"].dropna().unique()
             row = {
-                "technology": TECHNOLOGY_TITLES[technology],
+                "technology": TECHNOLOGY_TITLES[technology] if index == 0 else "",
                 "aligner": aligner,
                 "threads": int(threads[0]) if len(threads) == 1 else "/".join(str(int(t)) for t in threads),
             }
             for metric, decimals in METRICS.items():
                 row[metric] = mean_sd(group[metric], decimals)
+            if group["ram_time_run"].any():
+                row["runtime_hours"] += RAM_TIME_MARK
+                row["peak_ram_gb"] += RAM_TIME_MARK
             rows.append(row)
 
     table = pd.DataFrame(rows)

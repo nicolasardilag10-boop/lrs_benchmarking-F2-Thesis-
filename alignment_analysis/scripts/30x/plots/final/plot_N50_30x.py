@@ -55,8 +55,10 @@ TABLE_DIR = PROJECT / "alignment_analysis" / "tables"
 FIGURE_DIR = PROJECT / "alignment_analysis" / "figures" / "30x" / "final"
 
 INPUT_TSV = TABLE_DIR / "fastq_summary.tsv"
-OUTPUT_SUMMARY = TABLE_DIR / "30x" / "derived" / "plot_data" / "q20_q30_reads_30x.tsv"
-OUTPUT_PNG = FIGURE_DIR / "16_q20_q30_reads_30x.png"
+# 1k-subset names, so this script can never overwrite the report figure written by
+# plot_Q20_q30.py (16_q20_q30_reads_30x.pdf, full 30x data).
+OUTPUT_SUMMARY = TABLE_DIR / "30x" / "derived" / "plot_data" / "q20_q30_reads_1k_subset.tsv"
+OUTPUT_PNG = FIGURE_DIR / "16_q20_q30_reads_1k_subset.png"
 OUTPUT_PDF = OUTPUT_PNG.with_suffix(".pdf")
 
 TECHNOLOGY_CODES = {"ont": "ONT", "pb": "PacBio"}

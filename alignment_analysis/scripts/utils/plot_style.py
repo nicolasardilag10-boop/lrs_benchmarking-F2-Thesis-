@@ -357,10 +357,13 @@ def mirror_to_report(output_path: Path) -> None:
     dest.write_bytes(output_path.read_bytes())
 
 
-def save_figure(figure: plt.Figure, output_png: Path, output_pdf: Path) -> None:
+def save_figure(figure: plt.Figure, output_png: Path, output_pdf: Path, tight: bool = True) -> None:
+    """tight=False keeps the exact figsize, so panels placed side by side in
+    LaTeX print at the same scale with aligned axes."""
     output_png.parent.mkdir(parents=True, exist_ok=True)
     output_pdf.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(output_png, dpi=300, bbox_inches="tight", facecolor="white")
-    figure.savefig(output_pdf, bbox_inches="tight", facecolor="white")
+    bbox_inches = "tight" if tight else None
+    figure.savefig(output_png, dpi=300, bbox_inches=bbox_inches, facecolor="white")
+    figure.savefig(output_pdf, bbox_inches=bbox_inches, facecolor="white")
     plt.close(figure)
     mirror_to_report(output_pdf)
